@@ -237,13 +237,96 @@ export OPENAI_BASE_URL="http://0.0.0.0:8000/v1/"
 
 ---
 
+---
+
+## LoRA Fine-Tuning Stage (`lora_finetune/`)
+
+The pipeline above ends with instruction-response pairs. This stage closes the
+loop: it fine-tunes a causal LM on those pairs with **LoRA (PEFT)** instead of
+full fine-tuning, so only a small adapter is trained and saved — the base
+model weights stay frozen and are never committed. That makes the same code
+usable for a CPU smoke run on a small model and, on a GPU, for
+`bigcode/starcoder2-3b` on the full generated dataset.
+
+What it does:
+
+- Loads JSONL instruction data in this repo's existing
+  `{"instruction": ..., "response": ...}` format (for example
+  `sample_outputs/ts_i2r_output.jsonl`); extra fields such as `seed` and
+  `concepts` are ignored
+- Formats each pair as `### Instruction: ... ### Response: ...` and masks the
+  prompt tokens out of the loss, so training only scores the response
+- Splits off a deterministic held-out set (seeded) and reports held-out
+  loss/perplexity **before** training (adapter disabled = base model) and
+  **after**, plus greedy sample generations for the same prompts
+- Configurable base model, dataset path, LoRA rank/alpha/dropout, target
+  modules (`auto` resolves GPT-2-style `c_attn`/`c_proj` and StarCoder2-style
+  `q_proj`/`k_proj`/`v_proj`/`o_proj`/...), learning rate, epochs/steps,
+  batch size, sequence length, and seed — via CLI flags or a JSON config file
+- Writes only the adapter, tokenizer files, and `metrics.json` to the output
+  directory (`outputs/` is gitignored)
+
+Install the optional dependencies and run the CPU smoke configuration:
+
+```bash
+pip install -r requirements-lora.txt
+python -m lora_finetune.train \
+    --base-model distilgpt2 \
+    --dataset-path data/lora_sample.jsonl \
+    --output-dir outputs/lora-adapter \
+    --max-steps 39 --per-device-batch-size 2 --max-length 192
+```
+
+To train on this pipeline's generated pairs with StarCoder2 (GPU recommended):
+
+```bash
+python -m lora_finetune.train \
+    --base-model bigcode/starcoder2-3b \
+    --dataset-path sample_outputs/ts_i2r_output.jsonl \
+    --output-dir outputs/starcoder2-lora \
+    --num-epochs 2 --per-device-batch-size 4
+```
+
+### Measured smoke run (CPU, small model — not StarCoder2)
+
+Actually run and recorded in `metrics.json` for this configuration:
+`distilgpt2` base, the bundled 32-example TypeScript sample fixture
+(`data/lora_sample.jsonl`, 26 train / 6 held out), LoRA r=8, alpha=16,
+dropout=0.05, target modules `c_attn`/`c_proj`, 39 steps, batch size 2,
+max length 192, seed 42, CPU.
+
+| Metric | Before (base) | After LoRA |
+|---|---|---|
+| Held-out loss | 3.461 | 2.991 |
+| Held-out perplexity | 31.84 | 19.90 |
+| Trainable parameters | — | 405,504 / 82,318,080 (0.49%) |
+| Training time | — | 77.7 s (39 steps, CPU) |
+
+Limitations, stated plainly: this is a small CPU smoke run proving the
+training/evaluation loop end to end, not a quality result. 32 examples and an
+82M-parameter base model cannot teach TypeScript; the sample generations
+remain poor even though held-out loss improves. No StarCoder2 or GPU training
+has been run yet, and no production fine-tuning is claimed. The next step is
+the GPU run above on the validated 448 generated pairs (then the full 5,791
+once I→R generation completes), followed by a code benchmark such as
+HumanEval-TypeScript.
+
+Unit tests (dataset formatting, config validation, target-module resolution,
+parameter counting, PEFT config creation) run with:
+
+```bash
+python -m pytest tests -q
+```
+
+---
+
 ## What I'd Do Next
 
 - **Complete I→R generation** — the current run stopped at 448 records due to Colab session limits; a full run would produce 5,791 instruction-response pairs
 - **Run full validation pass** — filter the 448 pairs with the validation step to get a clean subset
 - **Scale to StarCoder2-15B** — the 3B model generates reasonable but sometimes shallow instructions; the 15B model produces significantly better concept extraction and instruction quality
 - **Push dataset to HuggingFace Hub** — publish the final instruction dataset for community use and reproducibility
-- **Fine-tune on the output** — use the validated instruction-response pairs to fine-tune a smaller model and benchmark on HumanEval-TypeScript
+- **Scale the LoRA stage to StarCoder2 on GPU** — train on the validated instruction-response pairs (see LoRA Fine-Tuning Stage above) and benchmark on HumanEval-TypeScript
 - **Extend to other languages** — the pipeline is language-agnostic beyond the tree-sitter grammar; Python and Go would be natural next targets
 
 ---
