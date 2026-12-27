@@ -37,3 +37,8 @@ build/
 
 # macOS
 .DS_Store
+
+# LoRA fine-tuning outputs (adapters and checkpoints stay local)
+outputs/
+*.safetensors
+adapter_model.bin
